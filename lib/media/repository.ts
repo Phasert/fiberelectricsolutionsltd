@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type DocumentData, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
 import { getAdminFirestore, getAdminStorage } from "@/lib/firebase/admin";
 import { getEditorialMediaConfig, requireEditorialStorageEnabled, requireEditorialStorageReadable } from "@/lib/media/config";
 import { convertHeicToJpeg,validateEditorialImage } from "@/lib/media/image-validation";
@@ -92,11 +92,88 @@ export async function updateMediaMetadata(id:string,input:unknown,uid:string){
 }
 
 const includesId=(value:unknown,id:string):boolean=>value===id||(Array.isArray(value)&&value.some(item=>includesId(item,id)))||(Boolean(value)&&typeof value==="object"&&Object.values(value as Record<string,unknown>).some(item=>includesId(item,id)));
-export async function findMediaReferences(id:string){const reverse=await references().doc(id).get();if(reverse.exists)return Array.isArray(reverse.data()?.references)?reverse.data()!.references:[];const db=getAdminFirestore(),sources=["projects","resources","siteContent","services","businessSettings","featuredContent"],snapshots=await Promise.all(sources.map(name=>db.collection(name).get()));return snapshots.flatMap((snapshot,index)=>snapshot.docs.filter(doc=>includesId(doc.data(),id)).map(doc=>`${sources[index]}/${doc.id}`))}
 
+type MediaUsage = { label: string; href?: string };
+export class MediaInUseError extends Error {
+  constructor(public readonly usages: MediaUsage[]) {
+    super("MEDIA_IN_USE");
+  }
+}
+
+const consumerLabels:Record<string,{name:string;href:(docId:string)=>string}>={
+  projects:{name:"Project",href:docId=>`/admin/projects/${encodeURIComponent(docId)}`},
+  resources:{name:"Article / resource",href:docId=>`/admin/resources/${encodeURIComponent(docId)}`},
+  siteContent:{name:"Page content",href:()=>"/admin/content"},
+  services:{name:"Service",href:()=>"/admin/content"},
+  businessSettings:{name:"Branding / business settings",href:()=>"/admin/settings"},
+  featuredContent:{name:"Featured content",href:()=>"/admin/content"},
+  tips:{name:"Tip",href:()=>"/admin/articles-tips#tips-heading"},
+};
+
+async function findLegacyMediaConsumers(id: string, transaction?: Transaction) {
+  const db = getAdminFirestore();
+  const snapshots = await Promise.all(Object.keys(consumerLabels).map(name => {
+    const source = db.collection(name);
+    return transaction ? transaction.get(source) : source.get();
+  }));
+  return snapshots.flatMap(snapshot => snapshot.docs.filter(doc => includesId(doc.data(), id)));
+}
+
+function indexedMediaReferences(reverse: DocumentSnapshot): string[] {
+  const values = reverse.get("references");
+  return Array.isArray(values) ? values : [];
+}
+
+export async function findMediaReferences(id: string) {
+  const reverse = await references().doc(id).get();
+  if (reverse.exists) return indexedMediaReferences(reverse);
+  return (await findLegacyMediaConsumers(id)).map(doc => doc.ref.path);
+}
+
+async function describeMediaUsage(id: string, data: DocumentData, reverse: DocumentSnapshot, transaction: Transaction): Promise<MediaUsage[]> {
+  const usages: MediaUsage[] = [];
+  if (data.slideshow) {
+    const placement = String(data.slideshow.placement ?? "");
+    usages.push({ label: `Slideshow${placement ? ` (${placement})` : ""}`, href: "/admin/content" });
+  }
+  if (data.galleryPublished === true) usages.push({ label: "Published on the public gallery", href: "/admin/projects" });
+
+  let consumers: DocumentSnapshot[];
+  if (reverse.exists) {
+    const paths = [...new Set(indexedMediaReferences(reverse).map(value => String(value).split(":", 1)[0]))];
+    const knownPaths = paths.filter(path => {
+      const [collectionName, docId, extra] = path.split("/");
+      return docId && extra === undefined && Object.hasOwn(consumerLabels, collectionName);
+    });
+    if (knownPaths.length !== paths.length) usages.push({ label: "Unrecognized saved media reference" });
+    const db = getAdminFirestore();
+    consumers = knownPaths.length ? await transaction.getAll(...knownPaths.map(path => db.doc(path))) : [];
+  } else {
+    consumers = await findLegacyMediaConsumers(id, transaction);
+  }
+
+  for (const doc of consumers) {
+    if (!doc.exists || !includesId(doc.data(), id)) continue;
+    const known = consumerLabels[doc.ref.parent.id];
+    const title = String(doc.get("title") ?? doc.get("name") ?? "").trim();
+    const status = doc.get("status");
+    usages.push({ label: `${known.name}: ${title || doc.id}${status ? ` (${status})` : ""}`, href: known.href(doc.id) });
+  }
+  return usages;
+}
 export async function deleteEditorialMedia(id:string,uid="system"){
-  requireEditorialStorageEnabled();const db=getAdminFirestore(),ref=collection().doc(id);let paths:string[]=[];
-  await db.runTransaction(async transaction=>{const snapshot=await transaction.get(ref),reverse=await transaction.get(references().doc(id));if(!snapshot.exists||snapshot.data()?.status==="Deleted")throw new Error("MEDIA_NOT_FOUND");if(snapshot.data()?.slideshow||snapshot.data()?.galleryPublished===true)throw new Error("MEDIA_IN_USE");const refs=Array.isArray(reverse.data()?.references)?reverse.data()!.references:[];if(refs.length)throw new Error("MEDIA_IN_USE");const legacyRefs=reverse.exists?[]:await findMediaReferences(id);if(legacyRefs.length)throw new Error("MEDIA_IN_USE");const data=snapshot.data()!;paths=[String(data.storagePath??""),...(Array.isArray(data.derivatives)?data.derivatives.map((item:{storagePath?:string})=>String(item.storagePath??"")):[])].filter(Boolean);transaction.update(ref,{status:"Deleting",deleteRequestedAt:FieldValue.serverTimestamp(),deleteRequestedBy:uid,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid})});
+  requireEditorialStorageEnabled();
+  const db = getAdminFirestore(), ref = collection().doc(id);
+  const paths = await db.runTransaction(async transaction => {
+    const snapshot = await transaction.get(ref);
+    const data = snapshot.data();
+    if (!data || data.status === "Deleted") throw new Error("MEDIA_NOT_FOUND");
+    const reverse = await transaction.get(references().doc(id));
+    const usages = await describeMediaUsage(id, data, reverse, transaction);
+    if (usages.length) throw new MediaInUseError(usages);
+    transaction.update(ref, { status: "Deleting", deleteRequestedAt: FieldValue.serverTimestamp(), deleteRequestedBy: uid, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
+    return [String(data.storagePath ?? ""), ...(Array.isArray(data.derivatives) ? data.derivatives.map((item: { storagePath?: string }) => String(item.storagePath ?? "")) : [])].filter(Boolean);
+  });
   try{await Promise.all(paths.map(path=>getAdminStorage().bucket().file(path).delete({ignoreNotFound:true})));await ref.update({status:"Deleted",storagePath:null,derivatives:[],deletedAt:FieldValue.serverTimestamp(),deletedBy:uid,updatedAt:FieldValue.serverTimestamp(),updatedBy:uid})}catch{await ref.update({status:"Failed",failureCode:"DELETE_FAILED",updatedAt:FieldValue.serverTimestamp(),updatedBy:uid});throw new Error("MEDIA_DELETE_FAILED")}
 }
 

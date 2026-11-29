@@ -10,6 +10,7 @@ import type { MediaCrop, MediaItem } from "@/types/admin";
 import type { ProjectCategory } from "@/types/content";
 
 type Kind = "all" | "image" | "video";
+type DeleteFailure = { id: string; name: string; reason: string; usages: Array<{ label: string; href?: string }> };
 type Category = "all" | ProjectCategory;
 
 export function VisualMediaPicker({
@@ -57,6 +58,7 @@ export function VisualMediaPicker({
   const [actionError, setActionError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<MediaItem[] | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteFailures, setDeleteFailures] = useState<DeleteFailure[]>([]);
   const selectedForDelete = draft.map((id) => items.find((item) => item.id === id)).filter(Boolean) as MediaItem[];
   const waitingForUpload = uploading || refreshing;
   const imageTypes = "image/jpeg,image/png,image/webp,.heic,.heif";
@@ -106,19 +108,25 @@ export function VisualMediaPicker({
     if (!targets.length) return;
     setActionError("");
     setDeleting(true);
-    const failures: string[] = [];
+    const failures: DeleteFailure[] = [];
     const removed: string[] = [];
+    setDeleteFailures([]);
     for (const item of targets) {
       setBusyId(item.id);
       try {
         const response = await fetch(`/api/admin/media/${encodeURIComponent(item.id)}`, { method: "DELETE" });
         const result = await response.json().catch(() => null);
-        if (!response.ok) throw new Error(result?.error ?? "Could not be deleted.");
+        if (!response.ok) {
+          const usages = Array.isArray(result?.usages) ? result.usages : [];
+          failures.push({ id: item.id, name: item.name, reason: result?.error ?? "Could not be deleted.", usages });
+          continue;
+        }
         removed.push(item.id);
-      } catch (error) {
-        failures.push(`${item.name}: ${error instanceof Error ? error.message : "Could not be deleted."}`);
+      } catch {
+        failures.push({ id: item.id, name: item.name, reason: "Could not be deleted. Check your connection and try again.", usages: [] });
       }
     }
+    setDeleteFailures(failures);
     setBusyId("");
     setDeleting(false);
     setConfirmDelete(null);
@@ -126,7 +134,6 @@ export function VisualMediaPicker({
       setDraft((current) => current.filter((id) => !removed.includes(id)));
       startTransition(() => router.refresh());
     }
-    if (failures.length) setActionError(`${failures.length} of ${targets.length} file${targets.length === 1 ? "" : "s"} could not be deleted. ${failures.join(" · ")}`);
   }
   async function applyCrop(crop: MediaCrop) {
     if (!editTarget) return;
@@ -169,6 +176,10 @@ export function VisualMediaPicker({
         {waitingForUpload && <p role="status" className="mt-2 text-sm">Uploading and refreshing saved files…</p>}
         {uploadError && <p role="alert" className="mt-2 text-sm text-red-700">{uploadError}</p>}
         {actionError && <p role="alert" className="mt-2 text-sm text-red-700">{actionError}</p>}
+        {deleteFailures.length > 0 && <div role="alert" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+          <div className="flex items-start justify-between gap-3"><p className="font-bold text-amber-900">{deleteFailures.length} {deleteFailures.length === 1 ? "file" : "files"} could not be deleted.</p><button type="button" onClick={() => setDeleteFailures([])} aria-label="Dismiss" className="grid size-7 shrink-0 place-items-center rounded text-amber-900 hover:bg-amber-100"><X size={15}/></button></div>
+          <ul className="mt-2 max-h-40 space-y-1.5 overflow-y-auto">{deleteFailures.map((failure) => <li key={failure.id} className="text-xs text-amber-950"><span className="font-bold break-all">{failure.name}</span> — {failure.usages.length ? <>Still used in {failure.usages.map((usage, index) => <span key={`${usage.label}-${index}`}>{index ? ", " : ""}{usage.href ? <a href={usage.href} target="_blank" rel="noreferrer" className="font-bold text-wine underline">{usage.label}</a> : usage.label}</span>)}. Remove it there first.</> : failure.reason}</li>)}</ul>
+        </div>}
         {uploadedId && !waitingForUpload && !items.some((item) => item.id === uploadedId) && <p role="status" className="mt-2 text-sm">File uploaded. Reopen the editor if it does not appear in saved files.</p>}
       </div>
       <div className="grid gap-3 border-b bg-white p-4 md:grid-cols-[1fr_12rem_10rem]"><label className="relative"><span className="sr-only">Search saved files</span><Search size={16} className="absolute left-3 top-3.5 text-ink/35"/><input value={query} onChange={(event)=>setQuery(event.target.value)} placeholder="Search filenames…" className="min-h-11 w-full rounded-md border border-black/10 pl-9 pr-3 text-sm"/></label><select aria-label="Media category" value={category} onChange={(event)=>setCategory(event.target.value as Category)} className="min-h-11 rounded-md border border-black/10 bg-white px-3 text-sm"><option value="all">All categories</option><option>Electrical</option><option value="Fiber">Fibre Optic</option><option>Combined</option></select><select aria-label="Media type" value={type} disabled={kind!=="all"} onChange={(event)=>setType(event.target.value as Kind)} className="min-h-11 rounded-md border border-black/10 bg-white px-3 text-sm disabled:opacity-50"><option value="all">Photos & videos</option><option value="image">Photos</option><option value="video">Videos</option></select></div>
