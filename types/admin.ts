@@ -55,6 +55,7 @@ export interface MediaItem {
   id:string;
   name:string;
   src:string;
+  thumbSrc?:string|null;
   kind:"image"|"video";
   type:"JPG"|"PNG"|"WEBP"|"HEIC"|"MP4"|"MOV";
   size:string;

@@ -2,10 +2,11 @@
 
 import { formatFibreText } from "@/lib/site-content/spelling";
 import Image from "next/image";
-import { Check, Eye, Film, ImageIcon, Search, Upload, X } from "lucide-react";
+import { Check, Crop, Eye, Film, ImageIcon, Search, Trash2, Upload, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
-import type { MediaItem } from "@/types/admin";
+import { ImageCropEditor } from "@/components/admin/image-crop-editor";
+import type { MediaCrop, MediaItem } from "@/types/admin";
 import type { ProjectCategory } from "@/types/content";
 
 type Kind = "all" | "image" | "video";
@@ -51,6 +52,9 @@ export function VisualMediaPicker({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [uploadedId, setUploadedId] = useState("");
+  const [editTarget, setEditTarget] = useState<MediaItem | null>(null);
+  const [busyId, setBusyId] = useState("");
+  const [actionError, setActionError] = useState("");
   const waitingForUpload = uploading || refreshing;
   const imageTypes = "image/jpeg,image/png,image/webp,.heic,.heif";
   const videoTypes = "video/mp4,video/quicktime,.mp4,.mov";
@@ -94,6 +98,31 @@ export function VisualMediaPicker({
       setUploading(false);
     }
   }
+  async function removeMedia(item: MediaItem) {
+    if (!window.confirm(`Permanently delete "${item.name}"? This removes the file from saved media and cannot be undone.`)) return;
+    setActionError("");
+    setBusyId(item.id);
+    try {
+      const response = await fetch(`/api/admin/media/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error ?? "This file could not be deleted.");
+      setDraft((current) => current.filter((id) => id !== item.id));
+      startTransition(() => router.refresh());
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "This file could not be deleted.");
+    } finally {
+      setBusyId("");
+    }
+  }
+  async function applyCrop(crop: MediaCrop) {
+    if (!editTarget) return;
+    setActionError("");
+    const response = await fetch(`/api/admin/media/${encodeURIComponent(editTarget.id)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ crop }) });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) { setActionError(result?.error ?? "The image edit could not be saved."); return; }
+    setEditTarget(null);
+    startTransition(() => router.refresh());
+  }
   const toggle = (id: string) => setDraft((current) => {
     if (current.includes(id)) return current.filter((value) => value !== id);
     if (!multiple) return [id];
@@ -125,15 +154,17 @@ export function VisualMediaPicker({
         </div>
         {waitingForUpload && <p role="status" className="mt-2 text-sm">Uploading and refreshing saved files…</p>}
         {uploadError && <p role="alert" className="mt-2 text-sm text-red-700">{uploadError}</p>}
+        {actionError && <p role="alert" className="mt-2 text-sm text-red-700">{actionError}</p>}
         {uploadedId && !waitingForUpload && !items.some((item) => item.id === uploadedId) && <p role="status" className="mt-2 text-sm">File uploaded. Reopen the editor if it does not appear in saved files.</p>}
       </div>
       <div className="grid gap-3 border-b bg-white p-4 md:grid-cols-[1fr_12rem_10rem]"><label className="relative"><span className="sr-only">Search saved files</span><Search size={16} className="absolute left-3 top-3.5 text-ink/35"/><input value={query} onChange={(event)=>setQuery(event.target.value)} placeholder="Search filenames…" className="min-h-11 w-full rounded-md border border-black/10 pl-9 pr-3 text-sm"/></label><select aria-label="Media category" value={category} onChange={(event)=>setCategory(event.target.value as Category)} className="min-h-11 rounded-md border border-black/10 bg-white px-3 text-sm"><option value="all">All categories</option><option>Electrical</option><option value="Fiber">Fibre Optic</option><option>Combined</option></select><select aria-label="Media type" value={type} disabled={kind!=="all"} onChange={(event)=>setType(event.target.value as Kind)} className="min-h-11 rounded-md border border-black/10 bg-white px-3 text-sm disabled:opacity-50"><option value="all">Photos & videos</option><option value="image">Photos</option><option value="video">Videos</option></select></div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{ready.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{ready.map((item)=>{const checked=draft.includes(item.id);return <article key={item.id} className={`overflow-hidden rounded-lg border bg-white ${checked?"border-wine ring-2 ring-wine/15":"border-black/10"}`}><button type="button" disabled={waitingForUpload} aria-pressed={checked} onClick={()=>toggle(item.id)} className="relative block aspect-[4/3] w-full bg-charcoal text-left"><MediaPreview item={item}/><span className={`absolute right-2 top-2 grid size-8 place-items-center rounded-full border ${checked?"border-wine bg-wine text-white":"border-white/70 bg-black/45 text-transparent"}`}><Check size={16}/></span><span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/70 px-2 py-1 text-[.6rem] font-black uppercase text-white">{item.kind==="video"?<Film size={12}/>:<ImageIcon size={12}/>} {item.kind}</span></button><div className="p-3"><p className="truncate text-xs font-bold">{item.name}</p><div className="mt-2 flex items-center justify-between gap-2"><span className="rounded-full bg-paper px-2 py-1 text-[.58rem] font-black uppercase text-ink/55">{formatFibreText(item.category)}</span><button type="button" onClick={()=>setPreview(item)} className="inline-flex items-center gap-1 text-[.65rem] font-bold text-wine"><Eye size={13}/>Preview</button></div></div></article>})}</div> : <div className="grid min-h-64 place-items-center text-center"><div><ImageIcon className="mx-auto text-ink/20"/><p className="mt-3 font-bold">No matching media</p><p className="mt-1 text-sm text-ink/45">Try another search or filter.</p></div></div>}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">{ready.length ? <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{ready.map((item)=>{const checked=draft.includes(item.id);return <article key={item.id} className={`overflow-hidden rounded-lg border bg-white ${checked?"border-wine ring-2 ring-wine/15":"border-black/10"}`}><button type="button" disabled={waitingForUpload} aria-pressed={checked} onClick={()=>toggle(item.id)} className="relative block aspect-[4/3] w-full bg-charcoal text-left"><MediaPreview item={item}/><span className={`absolute right-2 top-2 grid size-8 place-items-center rounded-full border ${checked?"border-wine bg-wine text-white":"border-white/70 bg-black/45 text-transparent"}`}><Check size={16}/></span><span className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-black/70 px-2 py-1 text-[.6rem] font-black uppercase text-white">{item.kind==="video"?<Film size={12}/>:<ImageIcon size={12}/>} {item.kind}</span></button><div className="p-3"><p className="truncate text-xs font-bold">{item.name}</p><div className="mt-2 flex items-center justify-between gap-2"><span className="rounded-full bg-paper px-2 py-1 text-[.58rem] font-black uppercase text-ink/55">{formatFibreText(item.category)}</span><div className="flex items-center gap-1">{item.kind==="image"&&<button type="button" disabled={busyId===item.id||waitingForUpload} onClick={()=>setEditTarget(item)} title="Edit what part of the photo is shown" className="inline-flex min-h-8 items-center gap-1 rounded px-1.5 text-[.65rem] font-bold text-wine hover:bg-wine/5 disabled:opacity-40"><Crop size={13}/>Edit</button>}<button type="button" onClick={()=>setPreview(item)} className="inline-flex min-h-8 items-center gap-1 rounded px-1.5 text-[.65rem] font-bold text-wine hover:bg-wine/5"><Eye size={13}/>Preview</button><button type="button" disabled={busyId===item.id||waitingForUpload} onClick={()=>void removeMedia(item)} aria-label={`Delete ${item.name}`} title="Delete this file" className="grid size-8 place-items-center rounded text-red-700 hover:bg-red-50 disabled:opacity-40"><Trash2 size={14}/></button></div></div></div></article>})}</div> : <div className="grid min-h-64 place-items-center text-center"><div><ImageIcon className="mx-auto text-ink/20"/><p className="mt-3 font-bold">No matching media</p><p className="mt-1 text-sm text-ink/45">Try another search or filter.</p></div></div>}</div>
       <footer className="flex flex-col-reverse gap-2 border-t bg-white p-4 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs font-bold text-ink/50">{draft.length} of {max} selected</p><div className="flex gap-2"><button type="button" onClick={close} className="min-h-11 rounded-md border px-4 text-sm font-bold">Cancel</button><button type="button" disabled={waitingForUpload || draft.some((id) => !items.some((item) => item.id === id))} onClick={()=>{onConfirm(draft);close()}} className="min-h-11 rounded-md bg-wine px-5 text-sm font-bold text-white disabled:opacity-50">Use selected media</button></div></footer>
     </section></div>}
     {preview && <div role="dialog" aria-modal="true" aria-label={`Preview ${preview.name}`} className="fixed inset-0 z-[140] grid bg-black/95 p-4"><button type="button" onClick={()=>setPreview(null)} className="absolute right-4 top-4 z-10 grid size-12 place-items-center rounded-full bg-white/10 text-white" aria-label="Close preview"><X/></button><div className="relative m-auto h-[82vh] w-full max-w-6xl">{preview.kind==="video"?<video src={preview.src} poster={preview.posterSrc??undefined} controls playsInline preload="metadata" className="h-full w-full object-contain"/>:<Image src={preview.src} alt={preview.alt||preview.name} fill unoptimized className="object-contain"/>}</div></div>}
+    {editTarget && <ImageCropEditor src={editTarget.src} name={editTarget.name} initialCrop={editTarget.crop ?? undefined} defaultAspectRatio="4:3" onCancel={()=>setEditTarget(null)} onApply={applyCrop}/>}
   </>;
 }
 
-function MediaPreview({item}:{item:MediaItem}){return item.kind==="video"?<video src={item.src} poster={item.posterSrc??undefined} muted playsInline preload="metadata" className="h-full w-full object-cover"/>:<Image src={item.src} alt={item.alt||""} fill unoptimized className="object-cover"/>}
+function MediaPreview({item}:{item:MediaItem}){return item.kind==="video"?<video src={item.src} poster={item.posterSrc??undefined} muted playsInline preload="metadata" className="h-full w-full object-cover"/>:<Image src={item.thumbSrc??item.src} alt={item.alt||""} fill unoptimized className="object-cover"/>}
 function MediaThumb({item,compact=false}:{item:MediaItem;compact?:boolean}){return <div className="overflow-hidden rounded-md border bg-white"><div className={`relative bg-charcoal ${compact?"aspect-[4/3]":"aspect-video"}`}><MediaPreview item={item}/></div><p className="truncate p-2 text-[.65rem] font-bold">{item.name}</p></div>}

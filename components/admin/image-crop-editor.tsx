@@ -30,7 +30,7 @@ export function ImageCropEditor({ src, name, initialCrop, defaultAspectRatio="or
     finally { setSaving(false); }
   };
 
-  return <div role="dialog" aria-modal="true" aria-labelledby="crop-editor-title" className="fixed inset-0 z-[100] flex bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:justify-center sm:p-4">
+  return <div role="dialog" aria-modal="true" aria-labelledby="crop-editor-title" className="fixed inset-0 z-[150] flex bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:justify-center sm:p-4">
     <div className="flex h-full w-full flex-col overflow-hidden bg-white sm:h-auto sm:max-h-[94vh] sm:max-w-5xl sm:rounded-xl">
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-black/10 px-4 py-3 sm:px-5"><div className="min-w-0"><p className="text-[.62rem] font-black uppercase tracking-[.15em] text-wine">Image editor</p><h2 id="crop-editor-title" className="truncate text-lg font-bold">Crop {name}</h2></div><button type="button" onClick={onCancel} className="grid size-10 shrink-0 place-items-center rounded-md hover:bg-black/5" aria-label="Cancel image editing"><X size={20}/></button></header>
       <div className="relative min-h-64 flex-1 bg-[#171517] sm:min-h-[32rem]"><Cropper image={src} crop={position} zoom={zoom} rotation={rotation} aspect={aspect} minZoom={1} maxZoom={4} zoomWithScroll onCropChange={setPosition} onZoomChange={setZoom} onCropComplete={(_, pixels) => setArea(pixels)} onMediaLoaded={({ naturalWidth, naturalHeight }) => setNaturalRatio(naturalWidth / naturalHeight)} initialCroppedAreaPixels={initialCrop ? { x: initialCrop.x, y: initialCrop.y, width: initialCrop.width, height: initialCrop.height } : undefined} showGrid /></div>
