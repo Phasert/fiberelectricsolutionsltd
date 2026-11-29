@@ -98,7 +98,10 @@ export async function listPublicProjectsUncached(): Promise<PublicProject[]> {
   const managedSlugs = new Set(managedDocuments.filter((document) => document.exists).map((document) => document.id));
   const merged=new Map(curatedProjects.filter((project) => !managedSlugs.has(project.slug)).map(project=>[project.slug,project]));
   managed.forEach(project=>merged.set(project.slug,project));
-  return [...merged.values()].toSorted((left, right) => (right.publishedAt ?? "").localeCompare(left.publishedAt ?? "") || left.title.localeCompare(right.title));
+  // Admin-chosen order (displayOrder) wins; unordered projects follow, newest first.
+  const displayOrder=new Map(snapshot.docs.map(document=>[document.id,document.get("displayOrder")]));
+  const orderOf=(project:PublicProject)=>{const value=displayOrder.get(project.id);return Number.isInteger(value)?value as number:Number.POSITIVE_INFINITY};
+  return [...merged.values()].toSorted((left, right) => (orderOf(left) - orderOf(right) || 0) || (right.publishedAt ?? "").localeCompare(left.publishedAt ?? "") || left.title.localeCompare(right.title));
 }
 
 export async function getPublicProjectBySlugUncached(slug: string): Promise<PublicProject | null> {
