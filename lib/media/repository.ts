@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { FieldValue, Timestamp, type DocumentData, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
 import { getAdminFirestore, getAdminStorage } from "@/lib/firebase/admin";
 import { getEditorialMediaConfig, requireEditorialStorageEnabled, requireEditorialStorageReadable } from "@/lib/media/config";
 import { convertHeicToJpeg,validateEditorialImage } from "@/lib/media/image-validation";
@@ -130,13 +130,8 @@ export async function findMediaReferences(id: string) {
   return (await findLegacyMediaConsumers(id)).map(doc => doc.ref.path);
 }
 
-async function describeMediaUsage(id: string, data: DocumentData, reverse: DocumentSnapshot, transaction: Transaction): Promise<MediaUsage[]> {
+async function describeMediaUsage(id: string, reverse: DocumentSnapshot, transaction: Transaction): Promise<MediaUsage[]> {
   const usages: MediaUsage[] = [];
-  if (data.slideshow) {
-    const placement = String(data.slideshow.placement ?? "");
-    usages.push({ label: `Slideshow${placement ? ` (${placement})` : ""}`, href: "/admin/content" });
-  }
-  if (data.galleryPublished === true) usages.push({ label: "Published on the public gallery", href: "/admin/projects" });
 
   let consumers: DocumentSnapshot[];
   if (reverse.exists) {
@@ -169,7 +164,8 @@ export async function deleteEditorialMedia(id:string,uid="system"){
     const data = snapshot.data();
     if (!data || data.status === "Deleted") throw new Error("MEDIA_NOT_FOUND");
     const reverse = await transaction.get(references().doc(id));
-    const usages = await describeMediaUsage(id, data, reverse, transaction);
+    // Legacy publication flags do not block deletion. Saved content references still do.
+    const usages = await describeMediaUsage(id, reverse, transaction);
     if (usages.length) throw new MediaInUseError(usages);
     transaction.update(ref, { status: "Deleting", deleteRequestedAt: FieldValue.serverTimestamp(), deleteRequestedBy: uid, updatedAt: FieldValue.serverTimestamp(), updatedBy: uid });
     return [String(data.storagePath ?? ""), ...(Array.isArray(data.derivatives) ? data.derivatives.map((item: { storagePath?: string }) => String(item.storagePath ?? "")) : [])].filter(Boolean);
